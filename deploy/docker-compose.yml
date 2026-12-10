@@ -1,0 +1,94 @@
+# Project Hub on the shared Sendora server.
+# Caddy in myecatalogs owns ports 80/443. This stack publishes none.
+#
+#   docker network create ats-pmp_edge
+#   docker network connect ats-pmp_edge myecatalogs-caddy-1
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+name: ats-pmp
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-atspmp}
+      POSTGRES_USER: ${POSTGRES_USER:-atspmp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-atspmp} -d ${POSTGRES_DB:-atspmp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  backend:
+    build: ../backend
+    image: ats-pmp-backend:local
+    restart: unless-stopped
+    environment:
+      DEBUG: "0"
+      TRUST_PROXY: "1"
+      SECRET_KEY: ${SECRET_KEY}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-pms.sendora.systems,localhost,127.0.0.1,backend}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-https://pms.sendora.systems}
+      CORS_ALLOW_ALL: "0"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://pms.sendora.systems}
+      POSTGRES_DB: ${POSTGRES_DB:-atspmp}
+      POSTGRES_USER: ${POSTGRES_USER:-atspmp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      RESET_HUB: ${RESET_HUB:-0}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
+    networks:
+      - internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  frontend:
+    build: ../frontend
+    image: ats-pmp-frontend:local
+    container_name: ats-pmp-web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    expose:
+      - "80"
+    networks:
+      - internal
+      - edge
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  internal:
+  edge:
+    external: true
+    name: ats-pmp_edge
+
+volumes:
+  pgdata:
+    name: ats-pmp_pgdata
